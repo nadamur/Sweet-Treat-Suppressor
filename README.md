@@ -79,21 +79,37 @@ The browser holds the live copy, so the app works offline and with no account. U
 **Export JSON** on the Setup page to pull a copy out, **Import JSON** to load one
 back in.
 
-### Keeping data.json in the repo
+### Keeping data.json in a repo
 
 GitHub Pages only serves files; a page it hosts cannot write back to the repository
-on its own. To have the app maintain the real `data.json` here, give it a token:
+on its own. To have the app maintain a real `data.json`, give it a token.
+
+**Point it at a private repository, not the one serving the site.** If this repo is
+public so that Pages works on a free plan, syncing into it would publish your income,
+rent and savings at a URL anyone could read. Make a second, private repo — say
+`budget-data` — and name that one in the sync settings. The site stays public, the
+numbers stay private, and nothing about the code needs to change.
+
+Setting it up:
 
 1. Create a **fine-grained personal access token** at
    <https://github.com/settings/personal-access-tokens/new>.
-2. Under *Repository access* choose **Only select repositories** and pick this one.
+2. Under *Repository access* choose **Only select repositories** and pick the private
+   data repo.
 3. Under *Permissions → Repository permissions* set **Contents** to
    **Read and write**. Nothing else is needed.
 4. Paste the token, plus `owner/repo` and the branch, into the GitHub sync section of
-   the Setup page.
+   the Setup page, on each device you want in sync.
 
-After that the app pulls on open and pushes a couple of seconds after each change, so
-a phone and a laptop stay in step. Each change becomes a commit.
+Once it is on, the app pulls whenever it opens or returns to the foreground, and
+pushes six seconds after your last change — a burst of entries becomes one commit
+rather than several. Closing the app flushes a pending push immediately rather than
+losing it.
+
+Edits made while two devices are both carrying unsynced changes cannot be merged
+automatically. Rather than silently discarding one side, the Setup page reports a
+conflict and waits: **Push now** keeps this device's version, **Pull now** replaces it
+with the copy on GitHub. Export first if you want to keep both.
 
 The token is a credential even though the budget data is not. It grants write access
 to whatever it is scoped to, which is why step 2 matters. It is kept in browser

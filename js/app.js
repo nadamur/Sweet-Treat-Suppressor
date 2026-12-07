@@ -7,6 +7,7 @@
   var entry = '';          // digits typed into the calculator
   var calView = null;      // month key the calendar is looking at
   var pushTimer = null;
+  var conflictPending = false;
 
   var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
@@ -60,17 +61,33 @@
     schedulePush();
   }
 
+  function hasUnsyncedChanges() {
+    return (state.updatedAt || 0) > (window.Sync.getConfig().lastSynced || 0);
+  }
+
+  function sendPush(keepalive) {
+    var stamp = state.updatedAt;
+    return window.Sync.push(state, keepalive).then(function () {
+      window.Sync.markSynced(stamp);
+      setSyncStatus('Synced ' + new Date().toLocaleTimeString());
+    }).catch(function (err) {
+      setSyncStatus(err.message + ' Saved on this device.');
+    });
+  }
+
+  // Batched so a burst of entries becomes one commit rather than several.
   function schedulePush() {
     if (!window.Sync.isEnabled()) return;
     clearTimeout(pushTimer);
     setSyncStatus('Saving to GitHub…');
-    pushTimer = setTimeout(function () {
-      window.Sync.push(state).then(function () {
-        setSyncStatus('Synced ' + new Date().toLocaleTimeString());
-      }).catch(function (err) {
-        setSyncStatus(err.message);
-      });
-    }, 2000);
+    pushTimer = setTimeout(function () { sendPush(false); }, 6000);
+  }
+
+  // Closing the app must not strand an entry that was only queued locally.
+  function flushPush() {
+    if (!window.Sync.isEnabled() || !hasUnsyncedChanges()) return;
+    clearTimeout(pushTimer);
+    sendPush(true);
   }
 
   // Called with a message to report progress, or bare to refresh the on/off pill.
@@ -410,13 +427,13 @@
   /* ───────────────────────── sync actions ───────────────────────── */
 
   function adoptRemote(remote) {
-    if (!remote) return false;
     var incoming = M.migrate(remote);
-    if ((incoming.updatedAt || 0) <= (state.updatedAt || 0)) return false;
     state = incoming;
     M.closePastMonths(state, today());
     M.save(state);
-    return true;
+    window.Sync.markSynced(state.updatedAt);
+    renderSetup();
+    render();
   }
 
   function doPull(silent) {
@@ -427,22 +444,43 @@
         setSyncStatus('No data.json in the repo yet. Push to create it.');
         return;
       }
-      if (adoptRemote(remote)) {
-        renderSetup();
-        render();
-        setSyncStatus('Pulled newer data from GitHub.');
-      } else {
-        setSyncStatus('Already up to date.');
+      var remoteTime = remote.updatedAt || 0;
+      if (remoteTime <= (state.updatedAt || 0)) {
+        if (hasUnsyncedChanges()) sendPush(false);
+        else setSyncStatus('Up to date.');
+        return;
       }
+      // Remote is newer. Overwriting unsynced local entries would destroy
+      // them, so say so and let the user pick a side instead.
+      if (hasUnsyncedChanges()) {
+        setSyncStatus('Conflict: GitHub has newer data but this device has ' +
+          'unsaved entries. Push now to keep this device, or Pull again after ' +
+          'exporting to take the GitHub copy.');
+        conflictPending = true;
+        return;
+      }
+      adoptRemote(remote);
+      setSyncStatus('Pulled newer data from GitHub.');
+    }).catch(function (err) { setSyncStatus(err.message); });
+  }
+
+  // An explicit Pull while a conflict is flagged means "yes, take theirs".
+  function doPullForced() {
+    setSyncStatus('Pulling…');
+    window.Sync.pull().then(function (remote) {
+      if (!remote) { setSyncStatus('Nothing in the repo to pull.'); return; }
+      adoptRemote(remote);
+      conflictPending = false;
+      setSyncStatus('Replaced this device with the GitHub copy.');
     }).catch(function (err) { setSyncStatus(err.message); });
   }
 
   function doPush() {
     if (!window.Sync.isEnabled()) { toast('Configure the repo and token first'); return; }
     setSyncStatus('Pushing…');
-    window.Sync.push(state).then(function () {
-      setSyncStatus('Pushed ' + new Date().toLocaleTimeString());
-    }).catch(function (err) { setSyncStatus(err.message); });
+    clearTimeout(pushTimer);
+    conflictPending = false;
+    sendPush(false);
   }
 
   /* ──────────────────────────── wiring ──────────────────────────── */
@@ -526,15 +564,23 @@
       $(id).addEventListener('blur', saveSyncConfig);
     });
 
-    $('btnPull').addEventListener('click', function () { doPull(false); });
+    $('btnPull').addEventListener('click', function () {
+      if (conflictPending) doPullForced();
+      else doPull(false);
+    });
     $('btnPush').addEventListener('click', doPush);
 
     window.addEventListener('hashchange', function () { show(routeFromHash()); });
 
-    // Coming back to the app after midnight should land on the new day.
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible') refreshDay();
+      if (document.visibilityState === 'hidden') {
+        flushPush();
+      } else {
+        refreshDay();      // coming back after midnight lands on the new day
+        doPull(true);      // and picks up anything another device wrote
+      }
     });
+    window.addEventListener('pagehide', flushPush);
     setInterval(refreshDay, 60000);
   }
 

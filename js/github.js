@@ -8,7 +8,7 @@
   var PATH = 'data.json';
 
   function getConfig() {
-    var conf = { repo: '', branch: 'main' };
+    var conf = { repo: '', branch: 'main', lastSynced: 0 };
     try {
       var raw = localStorage.getItem(CONF_KEY);
       if (raw) {
@@ -16,9 +16,18 @@
         conf.repo = parsed.repo || '';
         conf.branch = parsed.branch || 'main';
         conf.sha = parsed.sha || null;
+        conf.lastSynced = parsed.lastSynced || 0;
       }
     } catch (err) { /* fall back to blank config */ }
     return conf;
+  }
+
+  // The state.updatedAt value as of the last successful transfer. Anything
+  // newer than this exists only on this device.
+  function markSynced(updatedAt) {
+    var conf = getConfig();
+    conf.lastSynced = updatedAt || 0;
+    setConfig(conf);
   }
 
   function setConfig(conf) {
@@ -96,7 +105,9 @@
     });
   }
 
-  function push(state) {
+  // `keepalive` lets a push started as the app is being backgrounded run to
+  // completion instead of being cancelled with the page.
+  function push(state, keepalive) {
     var conf = getConfig();
     if (!conf.repo || !getToken()) return Promise.reject(new Error('Sync is not configured.'));
 
@@ -109,6 +120,7 @@
 
     return fetch(apiURL(conf), {
       method: 'PUT',
+      keepalive: Boolean(keepalive),
       headers: Object.assign({ 'Content-Type': 'application/json' }, headers()),
       body: JSON.stringify(payload)
     }).then(function (res) {
@@ -145,6 +157,7 @@
   global.Sync = {
     getConfig: getConfig,
     setConfig: setConfig,
+    markSynced: markSynced,
     getToken: getToken,
     setToken: setToken,
     isEnabled: isEnabled,
