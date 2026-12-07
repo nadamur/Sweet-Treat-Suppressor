@@ -8,6 +8,8 @@
   var calView = null;      // month key the calendar is looking at
   var pushTimer = null;
   var conflictPending = false;
+  var remoteOnConflict = null;
+  var cloudMode = 'unknown';   // unknown | ok | auth | offline | conflict | error | absent
 
   var MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
@@ -62,44 +64,69 @@
   }
 
   function hasUnsyncedChanges() {
-    return (state.updatedAt || 0) > (window.Sync.getConfig().lastSynced || 0);
+    return (state.updatedAt || 0) > window.Cloud.getLastSynced();
   }
 
   function sendPush(keepalive) {
+    if (cloudMode === 'absent') return Promise.resolve();
     var stamp = state.updatedAt;
-    return window.Sync.push(state, keepalive).then(function () {
-      window.Sync.markSynced(stamp);
-      setSyncStatus('Synced ' + new Date().toLocaleTimeString());
-    }).catch(function (err) {
-      setSyncStatus(err.message + ' Saved on this device.');
-    });
+    return window.Cloud.save(state, window.Cloud.getLastSynced(), keepalive)
+      .then(function (r) {
+        if (r.status === 'ok') {
+          window.Cloud.markSynced(stamp);
+          setCloudMode('ok', 'Saved to the cloud at ' + new Date().toLocaleTimeString());
+        } else if (r.status === 'conflict') {
+          conflictPending = true;
+          remoteOnConflict = r.state;
+          setCloudMode('conflict', 'This device and the cloud both changed. ' +
+            '"Save to cloud" keeps what is on this device; "Reload from cloud" ' +
+            'replaces it with the stored copy.');
+        } else if (r.status === 'auth') {
+          setCloudMode('auth', 'Enter the passphrase to reach your data.');
+        } else if (r.status === 'offline') {
+          setCloudMode('offline', 'Offline. Saved on this device, will sync later.');
+        } else if (r.status === 'absent') {
+          setCloudMode('absent');
+        } else {
+          setCloudMode('error', r.message + ' Saved on this device.');
+        }
+      });
   }
 
-  // Batched so a burst of entries becomes one commit rather than several.
+  // Batched so a burst of entries becomes one write rather than several.
   function schedulePush() {
-    if (!window.Sync.isEnabled()) return;
+    if (cloudMode === 'absent') return;
     clearTimeout(pushTimer);
-    setSyncStatus('Saving to GitHub…');
-    pushTimer = setTimeout(function () { sendPush(false); }, 6000);
+    pushTimer = setTimeout(function () { sendPush(false); }, 2500);
   }
 
   // Closing the app must not strand an entry that was only queued locally.
   function flushPush() {
-    if (!window.Sync.isEnabled() || !hasUnsyncedChanges()) return;
+    if (cloudMode === 'absent' || !hasUnsyncedChanges()) return;
     clearTimeout(pushTimer);
     sendPush(true);
   }
 
-  // Called with a message to report progress, or bare to refresh the on/off pill.
-  function setSyncStatus(msg) {
-    var on = window.Sync.isEnabled();
+  var CLOUD_LABEL = {
+    ok: 'synced', auth: 'locked', offline: 'offline',
+    conflict: 'conflict', error: 'error', absent: 'local', unknown: 'local'
+  };
+
+  // Single place that reflects connection state into the Setup card.
+  function setCloudMode(mode, msg) {
+    if (mode) cloudMode = mode;
     var el = $('syncStatus');
     if (el && msg) el.textContent = msg;
+    if (el && !msg && cloudMode === 'absent') {
+      el.textContent = 'No cloud storage on this address. Everything is saved on this device.';
+    }
     var pill = $('syncPill');
     if (pill) {
-      pill.textContent = on ? 'on' : 'off';
-      pill.className = 'pill' + (on ? ' pill-on' : '');
+      pill.textContent = CLOUD_LABEL[cloudMode] || 'local';
+      pill.className = 'pill' + (cloudMode === 'ok' ? ' pill-on' : '');
     }
+    var row = $('secretRow');
+    if (row) row.hidden = cloudMode !== 'auth';
   }
 
   /* ─────────────────────────── routing ─────────────────────────── */
@@ -343,7 +370,7 @@
       row('Left for ' + calc.inputs.daysInMonth + ' days', money(calc.inputs.income - calc.inputs.expensesTotal - calc.inputs.savingsGoal)) +
       row('Per day (number x)', money(calc.numberX), 'strong good');
 
-    setSyncStatus();
+    setCloudMode();
   }
 
   function renderExpenses() {
@@ -427,59 +454,80 @@
   /* ───────────────────────── sync actions ───────────────────────── */
 
   function adoptRemote(remote) {
-    var incoming = M.migrate(remote);
-    state = incoming;
+    state = M.migrate(remote);
     M.closePastMonths(state, today());
     M.save(state);
-    window.Sync.markSynced(state.updatedAt);
+    window.Cloud.markSynced(state.updatedAt);
     renderSetup();
     render();
   }
 
   function doPull(silent) {
-    if (!window.Sync.isEnabled()) { if (!silent) toast('Configure the repo and token first'); return; }
-    setSyncStatus('Pulling…');
-    window.Sync.pull().then(function (remote) {
-      if (remote === null) {
-        setSyncStatus('No data.json in the repo yet. Push to create it.');
+    if (cloudMode === 'absent') return;
+    if (!silent) setCloudMode(null, 'Loading…');
+    window.Cloud.load().then(function (r) {
+      if (r.status === 'auth') { setCloudMode('auth', 'Enter the passphrase to reach your data.'); return; }
+      if (r.status === 'absent') { setCloudMode('absent'); return; }
+      if (r.status === 'offline') { setCloudMode('offline', 'Offline. Using the copy on this device.'); return; }
+      if (r.status === 'error') { setCloudMode('error', r.message); return; }
+
+      if (!r.state) {
+        // Nothing stored yet: this device seeds the database.
+        setCloudMode('ok', 'Connected. Nothing stored yet.');
+        if (hasUnsyncedChanges()) sendPush(false);
         return;
       }
-      var remoteTime = remote.updatedAt || 0;
+
+      var remoteTime = r.state.updatedAt || 0;
       if (remoteTime <= (state.updatedAt || 0)) {
         if (hasUnsyncedChanges()) sendPush(false);
-        else setSyncStatus('Up to date.');
+        else setCloudMode('ok', 'Up to date.');
         return;
       }
-      // Remote is newer. Overwriting unsynced local entries would destroy
+      // The cloud is ahead. Overwriting unsynced local entries would destroy
       // them, so say so and let the user pick a side instead.
       if (hasUnsyncedChanges()) {
-        setSyncStatus('Conflict: GitHub has newer data but this device has ' +
-          'unsaved entries. Push now to keep this device, or Pull again after ' +
-          'exporting to take the GitHub copy.');
         conflictPending = true;
+        remoteOnConflict = r.state;
+        setCloudMode('conflict', 'The cloud has newer data but this device has ' +
+          'unsaved entries. "Save to cloud" keeps this device; "Reload from ' +
+          'cloud" replaces it.');
         return;
       }
-      adoptRemote(remote);
-      setSyncStatus('Pulled newer data from GitHub.');
-    }).catch(function (err) { setSyncStatus(err.message); });
+      adoptRemote(r.state);
+      setCloudMode('ok', 'Loaded the latest from the cloud.');
+    });
   }
 
-  // An explicit Pull while a conflict is flagged means "yes, take theirs".
+  // Reload while a conflict is flagged means "yes, discard mine".
   function doPullForced() {
-    setSyncStatus('Pulling…');
-    window.Sync.pull().then(function (remote) {
-      if (!remote) { setSyncStatus('Nothing in the repo to pull.'); return; }
+    setCloudMode(null, 'Loading…');
+    var apply = function (remote) {
+      if (!remote) { setCloudMode('ok', 'Nothing stored in the cloud yet.'); return; }
       adoptRemote(remote);
       conflictPending = false;
-      setSyncStatus('Replaced this device with the GitHub copy.');
-    }).catch(function (err) { setSyncStatus(err.message); });
+      remoteOnConflict = null;
+      setCloudMode('ok', 'Replaced this device with the stored copy.');
+    };
+    if (remoteOnConflict) { apply(remoteOnConflict); return; }
+    window.Cloud.load().then(function (r) {
+      if (r.status === 'ok') apply(r.state);
+      else setCloudMode(r.status, r.message || 'Could not load.');
+    });
   }
 
+  // Saving while a conflict is flagged means "yes, mine wins": re-base on the
+  // server's timestamp so the write is accepted.
   function doPush() {
-    if (!window.Sync.isEnabled()) { toast('Configure the repo and token first'); return; }
-    setSyncStatus('Pushing…');
+    if (cloudMode === 'absent') { toast('No cloud storage on this address'); return; }
     clearTimeout(pushTimer);
-    conflictPending = false;
+    setCloudMode(null, 'Saving…');
+    if (conflictPending) {
+      var serverTime = (remoteOnConflict && remoteOnConflict.updatedAt) || 0;
+      window.Cloud.markSynced(Math.max(serverTime, window.Cloud.getLastSynced()));
+      conflictPending = false;
+      remoteOnConflict = null;
+    }
     sendPush(false);
   }
 
@@ -546,23 +594,13 @@
       e.target.value = '';
     });
 
-    var conf = window.Sync.getConfig();
-    $('inRepo').value = conf.repo || '';
-    $('inBranch').value = conf.branch || 'main';
-    $('inToken').value = window.Sync.getToken();
-
-    function saveSyncConfig() {
-      var c = window.Sync.getConfig();
-      c.repo = $('inRepo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '');
-      c.branch = $('inBranch').value.trim() || 'main';
-      window.Sync.setConfig(c);
-      window.Sync.setToken($('inToken').value.trim());
-      setSyncStatus(window.Sync.isEnabled() ? 'Sync is on.' : 'Sync is off. Everything is saved locally.');
+    $('inSecret').value = window.Cloud.getSecret();
+    function saveSecret() {
+      window.Cloud.setSecret($('inSecret').value.trim());
+      doPull(false);
     }
-    ['inRepo', 'inBranch', 'inToken'].forEach(function (id) {
-      $(id).addEventListener('change', saveSyncConfig);
-      $(id).addEventListener('blur', saveSyncConfig);
-    });
+    $('inSecret').addEventListener('change', saveSecret);
+    $('inSecret').addEventListener('blur', saveSecret);
 
     $('btnPull').addEventListener('click', function () {
       if (conflictPending) doPullForced();
@@ -608,18 +646,11 @@
     wire();
     renderSetup();
     show(routeFromHash());
-    setSyncStatus(window.Sync.isEnabled() ? 'Sync is on.' : 'Sync is off. Everything is saved locally.');
-    if (window.Sync.isEnabled()) doPull(true);
+    setCloudMode(null, 'Connecting…');
+    doPull(true);
   }
 
-  var local = M.load();
-  if (local) {
-    start(local);
-  } else {
-    // First run on this device: seed from the repo's data.json if it is there.
-    fetch('data.json', { cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .catch(function () { return null; })
-      .then(function (seed) { start(seed ? M.migrate(seed) : M.defaults()); });
-  }
+  // Start from whatever this device already has so the UI is usable instantly
+  // and offline; the pull in start() replaces it if the database is ahead.
+  start(M.load() || M.defaults());
 })();

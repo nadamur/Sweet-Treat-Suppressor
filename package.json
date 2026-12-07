@@ -1,0 +1,13 @@
+{
+  "name": "budget",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Daily spending allowance tracker",
+  "scripts": {
+    "dev": "node server.js",
+    "test": "node test-model.js"
+  },
+  "dependencies": {
+    "mongodb": "^6.12.0"
+  }
+}

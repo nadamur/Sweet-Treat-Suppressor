@@ -1,7 +1,8 @@
 # Budget
 
-A personal daily-allowance tracker. Three pages, no database, no build step: plain
-HTML, CSS and JavaScript that can be dropped straight onto GitHub Pages.
+A personal daily-allowance tracker. Three pages of plain HTML, CSS and JavaScript,
+with one serverless function in front of MongoDB. Deploys to Vercel with no build
+step.
 
 - **Spend** (home) — a calculator. Type what you just spent, hit Subtract.
 - **Calendar** — a month grid showing what each day gets.
@@ -55,10 +56,13 @@ everything.
 
 ## Data
 
-Everything lives in one JSON structure:
+Everything lives in one document, stored in MongoDB as `budget.state` with the
+fixed `_id` of `"state"`:
 
 ```jsonc
 {
+  "_id": "state",
+  "updatedAt": 1796681708844,       // used to detect two devices disagreeing
   "settings": {
     "currency": "$",
     "biweeklyIncome": 2000,
@@ -79,54 +83,59 @@ The browser holds the live copy, so the app works offline and with no account. U
 **Export JSON** on the Setup page to pull a copy out, **Import JSON** to load one
 back in.
 
-### Keeping data.json in a repo
+### How the pieces fit
 
-GitHub Pages only serves files; a page it hosts cannot write back to the repository
-on its own. To have the app maintain a real `data.json`, give it a token.
+### How it syncs
 
-**Point it at a private repository, not the one serving the site.** If this repo is
-public so that Pages works on a free plan, syncing into it would publish your income,
-rent and savings at a URL anyone could read. Make a second, private repo — say
-`budget-data` — and name that one in the sync settings. The site stays public, the
-numbers stay private, and nothing about the code needs to change.
+The browser never talks to MongoDB — it cannot, since the driver needs a raw TCP
+connection. Instead `api/data.js` runs on Vercel, holds the connection string, and
+exposes two calls:
 
-Setting it up:
+| Request | Does |
+| --- | --- |
+| `GET /api/data` | returns the stored document, or `null` if there is none yet |
+| `PUT /api/data` | writes it, if the caller is not overwriting someone else's newer copy |
 
-1. Create a **fine-grained personal access token** at
-   <https://github.com/settings/personal-access-tokens/new>.
-2. Under *Repository access* choose **Only select repositories** and pick the private
-   data repo.
-3. Under *Permissions → Repository permissions* set **Contents** to
-   **Read and write**. Nothing else is needed.
-4. Paste the token, plus `owner/repo` and the branch, into the GitHub sync section of
-   the Setup page, on each device you want in sync.
+The app keeps a copy in browser storage too, so it opens instantly and keeps working
+offline. It loads from the database when it starts and whenever it returns to the
+foreground, and saves a couple of seconds after your last change. Closing the app
+flushes a pending save rather than losing it.
 
-Once it is on, the app pulls whenever it opens or returns to the foreground, and
-pushes six seconds after your last change — a burst of entries becomes one commit
-rather than several. Closing the app flushes a pending push immediately rather than
-losing it.
+`PUT` carries the `updatedAt` the client last saw. If the stored document is newer
+than that, the write is refused with `409` and the stored copy comes back, so a
+second device can never silently erase the first. The Setup page then reports a
+conflict and waits: **Save to cloud** keeps this device, **Reload from cloud**
+replaces it. Export first if you want to keep both.
 
-Edits made while two devices are both carrying unsynced changes cannot be merged
-automatically. Rather than silently discarding one side, the Setup page reports a
-conflict and waits: **Push now** keeps this device's version, **Pull now** replaces it
-with the copy on GitHub. Export first if you want to keep both.
+### Protecting the endpoint
 
-The token is a credential even though the budget data is not. It grants write access
-to whatever it is scoped to, which is why step 2 matters. It is kept in browser
-storage on the device you typed it into, and is never written into `data.json` or
-included in an export. Anyone who unlocks that device can read it, so revoke it from
-the same settings page if you lose the phone.
+Set `APP_SECRET` and the API rejects anything without a matching `x-app-secret`
+header; the app asks for the passphrase once per device and remembers it. Leave
+`APP_SECRET` unset and the endpoint is open to anyone who finds the URL, which also
+means anyone can overwrite your data.
 
-Leave the sync section blank and the app simply stays local.
+## Deploying to Vercel
 
-## Publishing
+**1. MongoDB.** Create a free M0 cluster at <https://cloud.mongodb.com>. Add a
+database user, and under *Network Access* allow `0.0.0.0/0` — Vercel's functions do
+not have fixed IPs. Copy the connection string; it looks like
+`mongodb+srv://user:password@cluster.xxxxx.mongodb.net/`.
 
-Push this folder to a repository, then in **Settings → Pages** set the source to
-*Deploy from a branch*, branch `main`, folder `/ (root)`. The app is at
-`https://<user>.github.io/<repo>/`.
+**2. Vercel.** At <https://vercel.com/new>, import this GitHub repository. Framework
+preset **Other**; leave the build and output settings empty, since there is nothing
+to build. Before deploying, add the environment variables:
 
-On a phone, open that URL and use *Add to Home Screen*; it runs full screen with its
-own icon.
+| Name | Value |
+| --- | --- |
+| `MONGODB_URI` | the connection string from step 1 |
+| `APP_SECRET` | a passphrase you choose |
+| `MONGODB_DB` | optional, defaults to `budget` |
+
+Deploy. Open the URL, go to Setup, enter the passphrase when asked, and fill in your
+income and expenses. On a phone, use *Add to Home Screen* for a full-screen icon.
+
+Pushes to `main` redeploy automatically. Changing an environment variable needs a
+redeploy to take effect.
 
 ## Local development
 
@@ -135,4 +144,6 @@ node server.js          # http://127.0.0.1:8099
 node test-model.js      # checks the allowance and savings maths
 ```
 
-Neither file is used by the deployed site.
+`server.js` serves the static files and imitates `api/data.js`, keeping the document
+in `.dev-data.json` so the app can be exercised without a cluster. Set `APP_SECRET`
+first to exercise the passphrase path. Neither file is used by the deployment.

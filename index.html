@@ -120,29 +120,22 @@
         <button class="btn-ghost" id="btnImport">Import JSON</button>
       </div>
       <input type="file" id="fileImport" accept="application/json,.json" hidden>
-      <p class="hint">Your data lives in this browser. Export regularly, or turn on GitHub sync below to keep <code>data.json</code> in the repo.</p>
+      <p class="hint">Export writes a copy of everything to a file you can keep or move to another device.</p>
     </div>
 
     <div class="card">
-      <h2>GitHub sync <span class="pill" id="syncPill">off</span></h2>
-      <label>Repository <span class="hint-inline">owner/repo</span>
-        <input type="text" id="inRepo" placeholder="yourname/budget" autocapitalize="off" autocorrect="off" spellcheck="false">
-      </label>
-      <label>Branch
-        <input type="text" id="inBranch" placeholder="main" autocapitalize="off" autocorrect="off" spellcheck="false">
-      </label>
-      <label>Fine-grained token <span class="hint-inline">contents: read &amp; write</span>
-        <input type="password" id="inToken" placeholder="github_pat_…" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <h2>Cloud storage <span class="pill" id="syncPill">local</span></h2>
+      <p class="hint" id="syncStatus">Checking…</p>
+      <label id="secretRow" hidden>Passphrase
+        <input type="password" id="inSecret" placeholder="passphrase" autocapitalize="off" autocorrect="off" spellcheck="false">
       </label>
       <div class="row-btns">
-        <button class="btn-ghost" id="btnPull">Pull now</button>
-        <button class="btn-ghost" id="btnPush">Push now</button>
+        <button class="btn-ghost" id="btnPull">Reload from cloud</button>
+        <button class="btn-ghost" id="btnPush">Save to cloud</button>
       </div>
-      <p class="hint" id="syncStatus">Sync is off. Everything is saved locally.</p>
-      <p class="hint warn">The token is a credential. Scope it to this one repository only. It is stored in this browser and is never written into <code>data.json</code> or an export.</p>
     </div>
 
-    <p class="version">Budget · local-first · no database</p>
+    <p class="version">Budget · works offline · syncs to MongoDB</p>
   </section>
 
 </main>
@@ -166,7 +159,7 @@
 <div class="toast" id="toast" hidden></div>
 
 <script src="js/model.js"></script>
-<script src="js/github.js"></script>
+<script src="js/cloud.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
