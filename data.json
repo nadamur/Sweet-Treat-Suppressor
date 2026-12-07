@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "updatedAt": 0,
+  "settings": {
+    "currency": "$",
+    "biweeklyIncome": 0,
+    "referencePayday": "",
+    "savingsGoalPerMonth": 0,
+    "totalSaved": 0,
+    "monthlyExpenses": []
+  },
+  "months": {},
+  "history": []
+}
